@@ -1,0 +1,1190 @@
+<!DOCTYPE html>
+<!--
+  Security Dashboard - dashboard.html
+  =====================================
+  This is a single-page dashboard served by Flask (render_template).
+  All data fetching happens via JavaScript fetch() calls to the /api/* endpoints.
+
+  Layout (CSS Grid):
+    ┌─ Header (nav bar with status) ───────────────────────────────┐
+    ├─ Summary Cards (4 KPI tiles) ────────────────────────────────┤
+    ├─ Timeline Chart │ Top Attackers ────────────────────────────┤
+    ├─ Anomalies Panel │ Event Breakdown ──────────────────────────┤
+    └─ Live Log Feed (auto-refreshing table) ──────────────────────┘
+
+  Color system (SOC convention):
+    --critical  #FF3B3B  red     — immediate action required
+    --warning   #FFB800  amber   — investigate soon
+    --info      #4FC3F7  blue    — normal / informational
+    --ok        #00E676  green   — healthy / resolved
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SENTRY // Security Operations Dashboard</title>
+
+  <!-- Google Fonts: Rajdhani for headings (military/terminal feel), JetBrains Mono for log data -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Inter:wght@400;500&display=swap" rel="stylesheet" />
+
+  <!-- Chart.js for the timeline and event-type charts -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+  <style>
+    /* ═══════════════════════════════════════════
+       DESIGN TOKENS
+       All colors, spacing, and type defined here.
+       Changing one variable ripples everywhere.
+    ═══════════════════════════════════════════ */
+    :root {
+      /* Background layers — dark, almost-black palette */
+      --bg-base:    #080C10;   /* page background */
+      --bg-panel:   #0D1117;   /* card/panel surface */
+      --bg-surface: #161B22;   /* table row, input */
+      --bg-hover:   #1C2333;   /* hover state */
+
+      /* Severity colors — SOC convention */
+      --critical:   #FF3B3B;   /* red   — must act now */
+      --warning:    #FFB800;   /* amber — watch this */
+      --info:       #4FC3F7;   /* blue  — informational */
+      --ok:         #00E676;   /* green — healthy */
+
+      /* Text */
+      --text-primary:   #E6EDF3;
+      --text-secondary: #8B949E;
+      --text-muted:     #484F58;
+
+      /* Borders */
+      --border:         #21262D;
+      --border-bright:  #30363D;
+
+      /* Fonts */
+      --font-display: 'Rajdhani', sans-serif;
+      --font-mono:    'JetBrains Mono', monospace;
+      --font-body:    'Inter', sans-serif;
+
+      /* Spacing scale */
+      --space-xs:  4px;
+      --space-sm:  8px;
+      --space-md:  16px;
+      --space-lg:  24px;
+      --space-xl:  32px;
+
+      /* Chart line glow helpers */
+      --glow-critical: 0 0 12px rgba(255, 59, 59, 0.5);
+      --glow-info:     0 0 12px rgba(79, 195, 247, 0.4);
+    }
+
+    /* ═══════════════════════════════════════════
+       RESET & BASE
+    ═══════════════════════════════════════════ */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html { font-size: 14px; scroll-behavior: smooth; }
+
+    body {
+      background: var(--bg-base);
+      color: var(--text-primary);
+      font-family: var(--font-body);
+      min-height: 100vh;
+      /* Subtle scanline texture — adds depth without being heavy */
+      background-image: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(255,255,255,0.01) 2px,
+        rgba(255,255,255,0.01) 4px
+      );
+    }
+
+    /* ═══════════════════════════════════════════
+       HEADER / NAV
+    ═══════════════════════════════════════════ */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: var(--space-md) var(--space-xl);
+      border-bottom: 1px solid var(--border);
+      background: rgba(13, 17, 23, 0.95);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      backdrop-filter: blur(8px);
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: var(--space-md);
+    }
+
+    /* Logo mark — a red square bracket to suggest "monitoring" */
+    .logo-mark {
+      width: 36px;
+      height: 36px;
+      border: 2px solid var(--critical);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 16px;
+      color: var(--critical);
+      text-shadow: var(--glow-critical);
+      box-shadow: var(--glow-critical);
+      letter-spacing: -2px;
+      font-weight: 500;
+    }
+
+    .logo-text {
+      font-family: var(--font-display);
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 4px;
+      color: var(--text-primary);
+    }
+    .logo-sub {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-secondary);
+      letter-spacing: 2px;
+      margin-top: 2px;
+    }
+
+    /* Live pulse indicator */
+    .live-badge {
+      display: flex;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ok);
+      letter-spacing: 1px;
+    }
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0, 230, 118, 0.4); }
+      50%       { opacity: 0.7; box-shadow: 0 0 0 6px rgba(0, 230, 118, 0); }
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: var(--space-lg);
+    }
+
+    .header-time {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    /* ═══════════════════════════════════════════
+       MAIN LAYOUT
+       CSS Grid gives us the two-column layout
+       and responsive stacking below.
+    ═══════════════════════════════════════════ */
+    main {
+      padding: var(--space-lg) var(--space-xl);
+      max-width: 1600px;
+      margin: 0 auto;
+    }
+
+    /* ═══════════════════════════════════════════
+       KPI SUMMARY CARDS (4-column row)
+       Each card shows one key metric.
+    ═══════════════════════════════════════════ */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: var(--space-md);
+      margin-bottom: var(--space-lg);
+    }
+
+    .kpi-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: var(--space-lg);
+      position: relative;
+      overflow: hidden;
+      transition: border-color 0.2s;
+    }
+    .kpi-card:hover { border-color: var(--border-bright); }
+
+    /* Left accent bar — colored by severity to give instant signal */
+    .kpi-card::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0;
+      width: 3px; height: 100%;
+      background: var(--accent-color, var(--info));
+    }
+
+    .kpi-label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 2px;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      margin-bottom: var(--space-sm);
+    }
+
+    .kpi-value {
+      font-family: var(--font-display);
+      font-size: 40px;
+      font-weight: 700;
+      line-height: 1;
+      color: var(--accent-color, var(--info));
+      /* Glow effect on large numbers */
+      text-shadow: 0 0 20px color-mix(in srgb, var(--accent-color, var(--info)) 40%, transparent);
+    }
+
+    .kpi-sublabel {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: var(--space-xs);
+    }
+
+    .kpi-trend {
+      position: absolute;
+      top: var(--space-md);
+      right: var(--space-md);
+      font-size: 20px;
+      opacity: 0.3;
+    }
+
+    /* Individual card accent colors */
+    .kpi-total    { --accent-color: var(--info); }
+    .kpi-failures { --accent-color: var(--warning); }
+    .kpi-critical { --accent-color: var(--critical); }
+    .kpi-ips      { --accent-color: var(--ok); }
+
+    /* ═══════════════════════════════════════════
+       TWO-COLUMN MIDDLE ROW
+    ═══════════════════════════════════════════ */
+    .mid-grid {
+      display: grid;
+      grid-template-columns: 1fr 340px;
+      gap: var(--space-md);
+      margin-bottom: var(--space-lg);
+    }
+
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: var(--space-md);
+      margin-bottom: var(--space-lg);
+    }
+
+    /* ═══════════════════════════════════════════
+       PANEL (reusable card component)
+    ═══════════════════════════════════════════ */
+    .panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: var(--space-md) var(--space-lg);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-title {
+      font-family: var(--font-display);
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: var(--text-primary);
+    }
+
+    .panel-badge {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 2px 8px;
+      border-radius: 3px;
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      letter-spacing: 1px;
+    }
+
+    .panel-body {
+      padding: var(--space-lg);
+    }
+
+    /* ═══════════════════════════════════════════
+       TIMELINE CHART
+       Chart.js area chart showing events/hour.
+       The canvas element is sized by its container.
+    ═══════════════════════════════════════════ */
+    .chart-container {
+      position: relative;
+      height: 220px;
+    }
+
+    /* ═══════════════════════════════════════════
+       TOP ATTACKERS TABLE
+       Compact ranked list of highest-failure IPs
+    ═══════════════════════════════════════════ */
+    .attacker-list {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-sm);
+    }
+
+    .attacker-row {
+      display: grid;
+      grid-template-columns: 24px 1fr auto;
+      align-items: center;
+      gap: var(--space-sm);
+      padding: var(--space-sm) var(--space-md);
+      background: var(--bg-surface);
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+
+    .rank-num {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .attacker-ip {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--critical);
+    }
+    .attacker-geo {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .failure-bar-wrap {
+      display: flex;
+      align-items: center;
+      gap: var(--space-sm);
+    }
+
+    .failure-count {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--warning);
+      min-width: 28px;
+      text-align: right;
+    }
+
+    /* Mini bar showing relative failure volume */
+    .mini-bar {
+      height: 4px;
+      border-radius: 2px;
+      background: rgba(255, 184, 0, 0.2);
+      width: 60px;
+      position: relative;
+      overflow: hidden;
+    }
+    .mini-bar-fill {
+      height: 100%;
+      background: var(--warning);
+      border-radius: 2px;
+      transition: width 0.5s ease;
+    }
+
+    /* ═══════════════════════════════════════════
+       ANOMALY PANEL
+       Each anomaly is a row with severity badge.
+    ═══════════════════════════════════════════ */
+    .anomaly-list {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-sm);
+    }
+
+    .anomaly-item {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--space-md);
+      padding: var(--space-md);
+      background: var(--bg-surface);
+      border-radius: 4px;
+      border-left: 3px solid var(--sev-color, var(--info));
+    }
+    .anomaly-item.critical { --sev-color: var(--critical); }
+    .anomaly-item.warning  { --sev-color: var(--warning); }
+
+    .anomaly-icon {
+      font-size: 18px;
+      line-height: 1;
+      margin-top: 1px;
+    }
+
+    .anomaly-type {
+      font-family: var(--font-display);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--sev-color, var(--info));
+      letter-spacing: 1px;
+    }
+
+    .anomaly-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 3px;
+      font-family: var(--font-mono);
+    }
+
+    .no-anomalies {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ok);
+      text-align: center;
+      padding: var(--space-lg);
+    }
+
+    /* ═══════════════════════════════════════════
+       EVENT TYPE CHART (horizontal bars)
+       Uses a custom <canvas> via Chart.js
+    ═══════════════════════════════════════════ */
+    .event-chart-container {
+      height: 200px;
+      position: relative;
+    }
+
+    /* ═══════════════════════════════════════════
+       LIVE LOG FEED (full-width table at bottom)
+       The most recent 100 events, auto-updating.
+    ═══════════════════════════════════════════ */
+    .log-table-wrap {
+      overflow-x: auto;
+      max-height: 400px;
+      overflow-y: auto;
+    }
+
+    /* Sticky header scrolls with content */
+    .log-table-wrap::-webkit-scrollbar { width: 6px; height: 6px; }
+    .log-table-wrap::-webkit-scrollbar-track { background: var(--bg-surface); }
+    .log-table-wrap::-webkit-scrollbar-thumb { background: var(--border-bright); border-radius: 3px; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    thead th {
+      position: sticky;
+      top: 0;
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      text-align: left;
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: 1px solid var(--border);
+      letter-spacing: 1px;
+      font-size: 10px;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    tbody tr {
+      border-bottom: 1px solid var(--border);
+      transition: background 0.15s;
+    }
+    tbody tr:hover { background: var(--bg-hover); }
+
+    /* Flash animation for newly added rows */
+    tbody tr.new-row {
+      animation: row-flash 0.8s ease forwards;
+    }
+    @keyframes row-flash {
+      0%   { background: rgba(79, 195, 247, 0.12); }
+      100% { background: transparent; }
+    }
+
+    td {
+      padding: var(--space-sm) var(--space-md);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    /* IP addresses in red for suspicious, dim for internal */
+    .td-ip { color: var(--text-primary); }
+    .td-ip.suspicious { color: var(--critical); }
+
+    .td-time { color: var(--text-muted); }
+
+    /* Severity badge chips */
+    .sev-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 3px;
+      font-size: 10px;
+      letter-spacing: 1px;
+      font-weight: 500;
+      text-transform: uppercase;
+    }
+    .sev-badge.critical { background: rgba(255,59,59,0.15);  color: var(--critical); border: 1px solid rgba(255,59,59,0.3); }
+    .sev-badge.warning  { background: rgba(255,184,0,0.12);  color: var(--warning);  border: 1px solid rgba(255,184,0,0.3); }
+    .sev-badge.info     { background: rgba(79,195,247,0.10); color: var(--info);     border: 1px solid rgba(79,195,247,0.2); }
+
+    .td-message { color: var(--text-primary); max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+
+    /* ═══════════════════════════════════════════
+       ALERT TICKER (top of log panel)
+       Shows the most recent critical alert
+    ═══════════════════════════════════════════ */
+    .alert-ticker {
+      background: rgba(255, 59, 59, 0.08);
+      border-bottom: 1px solid rgba(255, 59, 59, 0.2);
+      padding: var(--space-sm) var(--space-lg);
+      display: flex;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--critical);
+      min-height: 36px;
+    }
+
+    .ticker-label {
+      background: var(--critical);
+      color: #000;
+      padding: 1px 6px;
+      font-size: 9px;
+      letter-spacing: 2px;
+      font-weight: 700;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    /* ═══════════════════════════════════════════
+       LOADING STATE
+    ═══════════════════════════════════════════ */
+    .loading {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      text-align: center;
+      padding: var(--space-xl);
+      animation: blink 1s infinite;
+    }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.3} }
+
+    /* ═══════════════════════════════════════════
+       RESPONSIVE — stack to single column on
+       narrower viewports
+    ═══════════════════════════════════════════ */
+    @media (max-width: 1100px) {
+      .kpi-grid    { grid-template-columns: repeat(2, 1fr); }
+      .mid-grid    { grid-template-columns: 1fr; }
+      .bottom-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      main         { padding: var(--space-md); }
+      .kpi-grid    { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+
+<body>
+
+  <!-- ════════════════════════════════════════════
+       HEADER
+  ════════════════════════════════════════════ -->
+  <header>
+    <div class="header-left">
+      <div class="logo-mark">[/]</div>
+      <div>
+        <div class="logo-text">SENTRY</div>
+        <div class="logo-sub">SECURITY OPERATIONS CENTER</div>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <div class="live-badge">
+        <div class="pulse-dot"></div>
+        LIVE
+      </div>
+      <div class="header-time" id="clock">--:--:-- UTC</div>
+    </div>
+  </header>
+
+  <!-- ════════════════════════════════════════════
+       MAIN CONTENT
+  ════════════════════════════════════════════ -->
+  <main>
+
+    <!-- ── KPI Cards ─────────────────────────────── -->
+    <section class="kpi-grid" aria-label="Key Metrics">
+      <div class="kpi-card kpi-total">
+        <div class="kpi-trend">📊</div>
+        <div class="kpi-label">Total Events</div>
+        <div class="kpi-value" id="stat-total">–</div>
+        <div class="kpi-sublabel">Last 24 hours</div>
+      </div>
+      <div class="kpi-card kpi-failures">
+        <div class="kpi-trend">🔑</div>
+        <div class="kpi-label">Failed Logins</div>
+        <div class="kpi-value" id="stat-failures">–</div>
+        <div class="kpi-sublabel">Authentication failures</div>
+      </div>
+      <div class="kpi-card kpi-critical">
+        <div class="kpi-trend">⚠</div>
+        <div class="kpi-label">Critical Alerts</div>
+        <div class="kpi-value" id="stat-critical">–</div>
+        <div class="kpi-sublabel">Requires immediate action</div>
+      </div>
+      <div class="kpi-card kpi-ips">
+        <div class="kpi-trend">🌐</div>
+        <div class="kpi-label">Unique IPs</div>
+        <div class="kpi-value" id="stat-ips">–</div>
+        <div class="kpi-sublabel">Distinct source addresses</div>
+      </div>
+    </section>
+
+    <!-- ── Timeline + Top Attackers ─────────────── -->
+    <section class="mid-grid">
+
+      <!-- Timeline chart: area chart of events per hour -->
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Event Timeline</span>
+          <span class="panel-badge">24H</span>
+        </div>
+        <div class="panel-body">
+          <!--
+            Chart.js renders into this canvas.
+            We size it via the .chart-container wrapper.
+          -->
+          <div class="chart-container">
+            <canvas id="timelineChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top attacking IPs ranked by failure count -->
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Top Attackers</span>
+          <span class="panel-badge">BY FAILURES</span>
+        </div>
+        <div class="panel-body">
+          <div class="attacker-list" id="attacker-list">
+            <div class="loading">Loading...</div>
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ── Anomalies + Event Types ───────────────── -->
+    <section class="bottom-grid">
+
+      <!-- Anomaly detection results -->
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Detected Anomalies</span>
+          <span class="panel-badge" id="anomaly-count">0</span>
+        </div>
+        <div class="panel-body">
+          <div class="anomaly-list" id="anomaly-list">
+            <div class="loading">Analyzing...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Event type breakdown bar chart -->
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Event Breakdown</span>
+          <span class="panel-badge">BY TYPE</span>
+        </div>
+        <div class="panel-body">
+          <div class="event-chart-container">
+            <canvas id="eventChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ── Live Log Feed ─────────────────────────── -->
+    <section class="panel" aria-label="Live Log Feed">
+      <div class="panel-header">
+        <span class="panel-title">Live Log Feed</span>
+        <span class="panel-badge" id="log-count">0 events</span>
+      </div>
+
+      <!-- Alert ticker — shows the most recent critical event -->
+      <div class="alert-ticker" id="alert-ticker">
+        <span class="ticker-label">LATEST ALERT</span>
+        <span id="ticker-text">No critical alerts detected</span>
+      </div>
+
+      <!-- Scrollable log table -->
+      <div class="log-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time (UTC)</th>
+              <th>Source IP</th>
+              <th>User</th>
+              <th>Country</th>
+              <th>Event</th>
+              <th>Severity</th>
+              <th>Message</th>
+            </tr>
+          </thead>
+          <tbody id="log-tbody">
+            <tr><td colspan="7" class="loading">Fetching logs...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    /**
+     * dashboard.js (inline)
+     * ========================
+     * Handles all data fetching, DOM updates, and chart rendering.
+     *
+     * Structure:
+     *   1. Clock updater
+     *   2. API fetch helpers
+     *   3. KPI card updater
+     *   4. Timeline chart (Chart.js area chart)
+     *   5. Event-type chart (Chart.js horizontal bar)
+     *   6. Top attackers list renderer
+     *   7. Anomalies panel renderer
+     *   8. Log table renderer
+     *   9. Alert ticker updater
+     *  10. Main poll loop (runs every 5 seconds)
+     */
+
+    // ─────────────────────────────────────────
+    // 1. UTC Clock
+    // Updates every second in the header.
+    // ─────────────────────────────────────────
+    function updateClock() {
+      const now = new Date();
+      // toISOString() gives "2024-01-15T12:34:56.789Z" — we trim to HH:MM:SS
+      document.getElementById("clock").textContent =
+        now.toISOString().slice(11, 19) + " UTC";
+    }
+    setInterval(updateClock, 1000);
+    updateClock();
+
+    // ─────────────────────────────────────────
+    // 2. API helpers
+    // Simple wrappers around fetch() that return
+    // parsed JSON or null on error.
+    // ─────────────────────────────────────────
+    async function fetchStats() {
+      try {
+        const res = await fetch("/api/stats");
+        return await res.json();
+      } catch (e) {
+        console.error("Failed to fetch stats:", e);
+        return null;
+      }
+    }
+
+    async function fetchLogs() {
+      try {
+        const res = await fetch("/api/logs");
+        return await res.json();
+      } catch (e) {
+        console.error("Failed to fetch logs:", e);
+        return null;
+      }
+    }
+
+    // ─────────────────────────────────────────
+    // 3. KPI Cards
+    // Animates the number counting up for a
+    // satisfying data-arrival feel.
+    // ─────────────────────────────────────────
+
+    /**
+     * Animate a number element from its current value to `target`.
+     * Uses requestAnimationFrame for smooth 60fps counting.
+     */
+    function animateNumber(el, target, duration = 600) {
+      const start    = parseInt(el.textContent.replace(/,/g, "")) || 0;
+      const diff     = target - start;
+      const startTs  = performance.now();
+
+      function step(ts) {
+        const progress = Math.min((ts - startTs) / duration, 1);
+        // Ease-out: progress slows as it reaches 1
+        const eased = 1 - Math.pow(1 - progress, 3);
+        el.textContent = Math.round(start + diff * eased).toLocaleString();
+        if (progress < 1) requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    }
+
+    function updateKPIs(stats) {
+      const s = stats.summary;
+      animateNumber(document.getElementById("stat-total"),    s.total_events);
+      animateNumber(document.getElementById("stat-failures"), s.failed_logins);
+      animateNumber(document.getElementById("stat-critical"), s.critical_alerts);
+      animateNumber(document.getElementById("stat-ips"),      s.unique_ips);
+    }
+
+    // ─────────────────────────────────────────
+    // 4. Timeline Chart (Area chart)
+    // Shows total events and failures per hour
+    // over the last 24 hours.
+    // ─────────────────────────────────────────
+    let timelineChart = null;   // We keep a reference so we can update, not recreate
+
+    function initTimelineChart(hourlyData) {
+      const ctx    = document.getElementById("timelineChart").getContext("2d");
+      const labels = hourlyData.map(h => h.hour);
+      const totals = hourlyData.map(h => h.total);
+      const fails  = hourlyData.map(h => h.failures);
+
+      timelineChart = new Chart(ctx, {
+        type: "line",
+        data: {
+          labels,
+          datasets: [
+            {
+              label: "Total Events",
+              data:  totals,
+              borderColor:     "rgba(79, 195, 247, 0.9)",
+              backgroundColor: "rgba(79, 195, 247, 0.08)",
+              borderWidth: 2,
+              fill: true,
+              tension: 0.4,   // smooth curves
+              pointRadius: 0, // hide dots for cleaner look
+              pointHoverRadius: 4,
+            },
+            {
+              label: "Failed Logins",
+              data:  fails,
+              borderColor:     "rgba(255, 184, 0, 0.9)",
+              backgroundColor: "rgba(255, 184, 0, 0.05)",
+              borderWidth: 1.5,
+              fill: true,
+              tension: 0.4,
+              pointRadius: 0,
+              pointHoverRadius: 4,
+            },
+          ]
+        },
+        options: {
+          responsive:          true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: {
+            legend: {
+              labels: {
+                color: "#8B949E",
+                font: { family: "'JetBrains Mono'", size: 10 },
+                boxWidth: 12,
+              }
+            },
+            tooltip: {
+              backgroundColor: "#161B22",
+              borderColor:     "#30363D",
+              borderWidth: 1,
+              titleColor: "#E6EDF3",
+              bodyColor:  "#8B949E",
+              titleFont: { family: "'JetBrains Mono'" },
+              bodyFont:  { family: "'JetBrains Mono'", size: 11 },
+            }
+          },
+          scales: {
+            x: {
+              // Show every 4th hour label to avoid crowding
+              ticks: {
+                color: "#484F58",
+                font: { family: "'JetBrains Mono'", size: 10 },
+                maxTicksLimit: 8,
+              },
+              grid: { color: "rgba(33, 38, 45, 0.8)" }
+            },
+            y: {
+              ticks: {
+                color: "#484F58",
+                font: { family: "'JetBrains Mono'", size: 10 },
+              },
+              grid: { color: "rgba(33, 38, 45, 0.8)" },
+              beginAtZero: true,
+            }
+          }
+        }
+      });
+    }
+
+    function updateTimelineChart(hourlyData) {
+      if (!timelineChart) { initTimelineChart(hourlyData); return; }
+      // Update data in-place (avoids flickering on re-create)
+      timelineChart.data.labels          = hourlyData.map(h => h.hour);
+      timelineChart.data.datasets[0].data = hourlyData.map(h => h.total);
+      timelineChart.data.datasets[1].data = hourlyData.map(h => h.failures);
+      timelineChart.update("none");  // "none" = no animation on update
+    }
+
+    // ─────────────────────────────────────────
+    // 5. Event Type Chart (Horizontal bar)
+    // Shows how many of each event type occurred.
+    // ─────────────────────────────────────────
+    let eventChart = null;
+
+    // Color each event type semantically
+    const EVENT_COLORS = {
+      login_success:        "rgba(0, 230, 118, 0.7)",
+      login_failure:        "rgba(255, 184, 0, 0.7)",
+      logout:               "rgba(79, 195, 247, 0.5)",
+      privilege_escalation: "rgba(255, 59, 59, 0.8)",
+      file_access:          "rgba(79, 195, 247, 0.7)",
+      config_change:        "rgba(255, 184, 0, 0.5)",
+      port_scan:            "rgba(255, 59, 59, 0.7)",
+      brute_force:          "rgba(255, 59, 59, 0.9)",
+    };
+
+    function initEventChart(eventData) {
+      const ctx    = document.getElementById("eventChart").getContext("2d");
+      const labels = Object.keys(eventData).map(k => k.replace(/_/g, " "));
+      const values = Object.values(eventData);
+      const colors = Object.keys(eventData).map(k => EVENT_COLORS[k] || "rgba(139,148,158,0.5)");
+
+      eventChart = new Chart(ctx, {
+        type: "bar",
+        data: {
+          labels,
+          datasets: [{
+            label: "Events",
+            data:   values,
+            backgroundColor: colors,
+            borderRadius: 3,
+            borderSkipped: false,
+          }]
+        },
+        options: {
+          indexAxis: "y",   // Makes it horizontal
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: "#161B22",
+              borderColor:     "#30363D",
+              borderWidth: 1,
+              titleColor: "#E6EDF3",
+              bodyColor:  "#8B949E",
+              titleFont: { family: "'JetBrains Mono'", size: 11 },
+              bodyFont:  { family: "'JetBrains Mono'", size: 11 },
+            }
+          },
+          scales: {
+            x: {
+              ticks: { color: "#484F58", font: { family: "'JetBrains Mono'", size: 10 } },
+              grid:  { color: "rgba(33, 38, 45, 0.8)" },
+              beginAtZero: true,
+            },
+            y: {
+              ticks: {
+                color: "#8B949E",
+                font: { family: "'JetBrains Mono'", size: 10 },
+              },
+              grid: { display: false }
+            }
+          }
+        }
+      });
+    }
+
+    function updateEventChart(eventData) {
+      if (!eventChart) { initEventChart(eventData); return; }
+      eventChart.data.labels           = Object.keys(eventData).map(k => k.replace(/_/g, " "));
+      eventChart.data.datasets[0].data = Object.values(eventData);
+      eventChart.update("none");
+    }
+
+    // ─────────────────────────────────────────
+    // 6. Top Attackers List
+    // Renders a ranked list with mini progress
+    // bars showing relative failure volumes.
+    // ─────────────────────────────────────────
+
+    // Known suspicious IPs for visual flagging
+    const SUSPICIOUS_IPS = new Set([
+      "185.220.101.42", "194.165.16.11",
+      "45.142.212.100", "91.108.4.0", "103.21.244.0"
+    ]);
+
+    function renderAttackers(attackers) {
+      const el = document.getElementById("attacker-list");
+      if (!attackers || attackers.length === 0) {
+        el.innerHTML = '<div class="no-anomalies">No attack data</div>';
+        return;
+      }
+
+      // Max failures (used to scale the mini bars to 100%)
+      const maxFails = Math.max(...attackers.map(a => a.failures));
+
+      el.innerHTML = attackers.map((a, i) => {
+        const pct = maxFails > 0 ? (a.failures / maxFails) * 100 : 0;
+        return `
+          <div class="attacker-row">
+            <span class="rank-num">#${i + 1}</span>
+            <div>
+              <div class="attacker-ip">${a.ip}</div>
+              <div class="attacker-geo">${a.geo}</div>
+            </div>
+            <div class="failure-bar-wrap">
+              <span class="failure-count">${a.failures}</span>
+              <div class="mini-bar">
+                <div class="mini-bar-fill" style="width:${pct}%"></div>
+              </div>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    // ─────────────────────────────────────────
+    // 7. Anomaly Panel
+    // Renders detected anomalies with severity
+    // badges and icons.
+    // ─────────────────────────────────────────
+
+    const ANOMALY_ICONS = {
+      "Brute Force Detected": "🔨",
+      "Port Scan Activity":   "🔍",
+      "Volumetric Spike":     "📈",
+    };
+
+    function renderAnomalies(anomalies) {
+      const listEl  = document.getElementById("anomaly-list");
+      const countEl = document.getElementById("anomaly-count");
+
+      countEl.textContent = anomalies.length;
+
+      if (anomalies.length === 0) {
+        listEl.innerHTML = '<div class="no-anomalies">✓ No anomalies detected</div>';
+        return;
+      }
+
+      listEl.innerHTML = anomalies.map(a => `
+        <div class="anomaly-item ${a.severity}">
+          <span class="anomaly-icon">${ANOMALY_ICONS[a.type] || "⚠"}</span>
+          <div>
+            <div class="anomaly-type">${a.type}</div>
+            <div class="anomaly-desc">${a.description}</div>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    // ─────────────────────────────────────────
+    // 8. Log Table
+    // Renders the last N events.
+    // Adds a flash animation to new rows since
+    // the last render.
+    // ─────────────────────────────────────────
+
+    let lastLogIds = new Set();   // Track which events we've already shown
+
+    function renderLogs(logs) {
+      const tbody = document.getElementById("log-tbody");
+      const countEl = document.getElementById("log-count");
+
+      if (!logs || logs.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="loading">No events</td></tr>';
+        return;
+      }
+
+      countEl.textContent = `${logs.length} events`;
+
+      // Determine which IDs are new (not in lastLogIds)
+      const newIds = new Set(logs.map(e => e.id).filter(id => !lastLogIds.has(id)));
+      lastLogIds = new Set(logs.map(e => e.id));
+
+      tbody.innerHTML = logs.map(event => {
+        // Format timestamp: "14:22:31"
+        const time = event.timestamp.slice(11, 19);
+
+        // Suspicious IPs get highlighted in red
+        const ipClass = SUSPICIOUS_IPS.has(event.ip) ? "td-ip suspicious" : "td-ip";
+
+        // Flash new rows
+        const newClass = newIds.has(event.id) ? " new-row" : "";
+
+        return `<tr class="${newClass}">
+          <td class="td-time">${time}</td>
+          <td class="${ipClass}">${event.ip}</td>
+          <td>${event.username}</td>
+          <td>${event.flag} ${event.country}</td>
+          <td style="font-family:var(--font-mono)">${event.event_type.replace(/_/g," ")}</td>
+          <td><span class="sev-badge ${event.severity}">${event.severity}</span></td>
+          <td class="td-message">${event.message}</td>
+        </tr>`;
+      }).join("");
+    }
+
+    // ─────────────────────────────────────────
+    // 9. Alert Ticker
+    // Shows the most recent critical event
+    // message in the ticker bar above the table.
+    // ─────────────────────────────────────────
+
+    function updateTicker(logs) {
+      const critical = logs.find(e => e.severity === "critical");
+      const text = document.getElementById("ticker-text");
+      if (critical) {
+        text.textContent = `[${critical.timestamp.slice(11,19)}] ${critical.message}`;
+      } else {
+        text.textContent = "No critical alerts in current view";
+      }
+    }
+
+    // ─────────────────────────────────────────
+    // 10. Main Poll Loop
+    // Fetches both /api/stats and /api/logs
+    // every 5 seconds, then updates all panels.
+    // ─────────────────────────────────────────
+
+    async function refresh() {
+      // Run both fetches in parallel for speed
+      const [stats, logs] = await Promise.all([fetchStats(), fetchLogs()]);
+
+      if (stats) {
+        updateKPIs(stats);
+        updateTimelineChart(stats.hourly);
+        updateEventChart(stats.event_types);
+        renderAttackers(stats.top_attackers);
+        renderAnomalies(stats.anomalies);
+      }
+
+      if (logs) {
+        renderLogs(logs);
+        updateTicker(logs);
+      }
+    }
+
+    // Run immediately on load, then every 5 seconds
+    refresh();
+    setInterval(refresh, 5000);
+  </script>
+
+</body>
+</html>
