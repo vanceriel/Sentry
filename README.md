@@ -22,8 +22,8 @@ Designed to mirror real SOC tools like Splunk — clarity over decoration.
 ## Setup & Run
 
 ```bash
-# 1. Install dependency (only Flask needed)
-pip install flask
+# 1. Install dependency (only Flask needed, Flask version 3.0.0 or higher)
+pip install "flask>=3.0.0"
 
 # 2. Run the server
 python app.py
