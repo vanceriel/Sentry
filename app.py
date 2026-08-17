@@ -15,9 +15,13 @@ Architecture:
 import random
 import time
 import threading
-from datetime import datetime, timedelta
+#import warnings
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 from flask import Flask, jsonify, render_template
+
+SGT = timezone(timedelta(hours=8))  # Singapore Time (UTC+8)
+#warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 # ──────────────────────────────────────────────
 # App Setup
@@ -104,7 +108,7 @@ def generate_event(timestamp=None, force_suspicious=False):
     Returns a dict that mirrors what a real SIEM log entry looks like.
     """
     if timestamp is None:
-        timestamp = datetime.utcnow()
+        timestamp = datetime.now(SGT) #datetime.utcnow() cause deprec error, timezone.utc is UTC
 
     # Suspicious IPs are weighted toward failure/attack events
     if force_suspicious or random.random() < 0.25:
@@ -161,7 +165,7 @@ def seed_historical_logs(hours=24, events_per_hour=30):
     """
     global log_store, alert_store
 
-    now = datetime.utcnow()
+    now = datetime.now(SGT)
     logs = []
 
     for h in range(hours, 0, -1):
@@ -259,7 +263,7 @@ def detect_anomalies(logs):
         })
 
     # Rule 3: Volumetric spike — events in last 5 minutes vs. baseline
-    now = datetime.utcnow()
+    now = datetime.now(SGT)
     five_min_ago = now - timedelta(minutes=5)
     recent = [e for e in logs if e["timestamp"] > five_min_ago.strftime("%Y-%m-%dT%H:%M:%SZ")]
     if len(recent) > 25:   # Threshold: >25 events in 5 min = suspicious
@@ -320,7 +324,7 @@ def api_stats():
 
     # ── Hourly breakdown for the area chart ──
     # We bucket events into hourly slots for the last 24 hours
-    now = datetime.utcnow()
+    now = datetime.now(SGT)
     hourly = []
     for h in range(23, -1, -1):
         slot_start = now - timedelta(hours=h + 1)
@@ -398,4 +402,10 @@ if __name__ == "__main__":
     print("[ SENTRY ] Live log generator started.")
 
     print("[ SENTRY ] Dashboard running at http://127.0.0.1:5000")
-    app.run(debug=False, port=5000)
+    #app.run(debug=False, port=5000)
+    try:
+        app.run(debug=False, port=5000)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        print("\n[ SENTRY ] Dashboard closed.")
