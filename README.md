@@ -16,6 +16,8 @@ Designed to mirror real SOC tools like Splunk — clarity over decoration.
 | **Anomaly Detection** | Flags brute-force, port scans, volumetric spikes |
 | **Event Breakdown** | Horizontal bar chart of event type distribution |
 | **Alert Ticker** | Most recent critical alert displayed prominently |
+| **Timestamps** | Displayed in UTC+8 across all logs and header clock |
+| **Graceful Shutdown** | Ctrl+C prints shutdown confirmation before exiting |
 
 ---
 
